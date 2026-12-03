@@ -1,0 +1,70 @@
+name: Build APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cari folder proyek (ekstrak zip jika perlu)
+        shell: bash
+        run: |
+          find_proj() { find . -name settings.gradle.kts -not -path "*/.git/*" | head -n1; }
+          F="$(find_proj)"
+          if [ -z "$F" ]; then
+            Z="$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -n1)"
+            if [ -n "$Z" ]; then
+              echo "Mengekstrak $Z"
+              mkdir -p _extracted && unzip -q -o "$Z" -d _extracted
+              F="$(find_proj)"
+            fi
+          fi
+          if [ -z "$F" ]; then
+            echo "::error::settings.gradle.kts tidak ditemukan. Upload isi proyek (bukan folder kosong) ke repo."
+            exit 1
+          fi
+          DIR="$(dirname "$F")"
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+          echo "Proyek ada di: $DIR"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setujui lisensi Android SDK
+        shell: bash
+        run: yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoAppSwitcher-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Rilis (jika tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
